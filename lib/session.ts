@@ -1,4 +1,4 @@
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { getUserById } from './database';
 
@@ -82,11 +82,21 @@ function verifySessionToken(token: string): SessionData | null {
 
 export async function createSession(data: Omit<SessionData, 'exp'>): Promise<void> {
   const cookieStore = await cookies();
+  const headerStore = await headers();
   const token = createSessionToken(data);
+
+  const forwardedProto = headerStore.get('x-forwarded-proto');
+  const secureOverride = process.env.SESSION_COOKIE_SECURE;
+  const secure =
+    secureOverride === 'true'
+      ? true
+      : secureOverride === 'false'
+        ? false
+        : forwardedProto === 'https';
 
   cookieStore.set(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    secure,
     sameSite: 'lax',
     maxAge: SESSION_MAX_AGE,
     path: '/',
