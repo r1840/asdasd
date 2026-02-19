@@ -1,66 +1,96 @@
 import Decimal from 'decimal.js';
 import { PGlite } from '@electric-sql/pglite';
+import { Pool } from 'pg';
 import { hashPassword } from './password';
 
-let db: PGlite | null = null;
+type DbLike = {
+  query: (text: string, params?: any[]) => Promise<{ rows: any[] }>;
+};
 
-async function getDb(): Promise<PGlite> {
+let db: DbLike | null = null;
+let initialized = false;
+
+async function initSchema(client: DbLike): Promise<void> {
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      username TEXT UNIQUE NOT NULL,
+      email TEXT UNIQUE NOT NULL,
+      password TEXT NOT NULL,
+      is_admin BOOLEAN DEFAULT FALSE,
+      auto_trading_enabled BOOLEAN DEFAULT FALSE,
+      auto_trading_enabled_at TEXT,
+      created_at TEXT DEFAULT (CURRENT_TIMESTAMP)
+    );
+
+    CREATE TABLE IF NOT EXISTS portfolios (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL UNIQUE,
+      cash TEXT DEFAULT '0.00',
+      holdings JSON DEFAULT '{}',
+      pump_gain_percent NUMERIC DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS transactions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      coin_id TEXT NOT NULL,
+      coin_name TEXT NOT NULL,
+      type TEXT NOT NULL,
+      amount TEXT NOT NULL,
+      price TEXT NOT NULL,
+      total TEXT NOT NULL,
+      timestamp TEXT DEFAULT (CURRENT_TIMESTAMP)
+    );
+
+    CREATE TABLE IF NOT EXISTS watchlists (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL UNIQUE,
+      coins JSON DEFAULT '[]'
+    );
+
+    CREATE TABLE IF NOT EXISTS pumps (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      coin_id TEXT NOT NULL,
+      percentage NUMERIC NOT NULL,
+      duration_minutes INTEGER NOT NULL,
+      start_time TEXT NOT NULL,
+      end_time TEXT NOT NULL,
+      completed_percentage NUMERIC DEFAULT 0,
+      is_active BOOLEAN DEFAULT TRUE,
+      initial_amount TEXT DEFAULT '0',
+      current_gain_amount TEXT DEFAULT '0'
+    );
+
+    ALTER TABLE portfolios ADD COLUMN IF NOT EXISTS pump_gain_percent NUMERIC DEFAULT 0;
+  `);
+}
+
+async function getDb(): Promise<DbLike> {
   if (!db) {
-    db = new PGlite('./.pglite');
-    await db.exec(`
-      CREATE TABLE IF NOT EXISTS users (
-        id TEXT PRIMARY KEY,
-        username TEXT UNIQUE NOT NULL,
-        email TEXT UNIQUE NOT NULL,
-        password TEXT NOT NULL,
-        is_admin BOOLEAN DEFAULT FALSE,
-        auto_trading_enabled BOOLEAN DEFAULT FALSE,
-        auto_trading_enabled_at TEXT,
-        created_at TEXT DEFAULT (CURRENT_TIMESTAMP)
-      );
+    if (process.env.DATABASE_URL) {
+      const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+      db = {
+        query: async (text: string, params?: any[]) => {
+          const res = await pool.query(text, params);
+          return { rows: res.rows as any[] };
+        },
+      };
+    } else {
+      const pglite = new PGlite('./.pglite');
+      db = {
+        query: async (text: string, params?: any[]) => {
+          const res = await pglite.query(text, params);
+          return { rows: (res.rows || []) as any[] };
+        },
+      };
+    }
+  }
 
-      CREATE TABLE IF NOT EXISTS portfolios (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL UNIQUE,
-        cash TEXT DEFAULT '0.00',
-        holdings JSON DEFAULT '{}',
-        pump_gain_percent NUMERIC DEFAULT 0
-      );
-
-      CREATE TABLE IF NOT EXISTS transactions (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        coin_id TEXT NOT NULL,
-        coin_name TEXT NOT NULL,
-        type TEXT NOT NULL,
-        amount TEXT NOT NULL,
-        price TEXT NOT NULL,
-        total TEXT NOT NULL,
-        timestamp TEXT DEFAULT (CURRENT_TIMESTAMP)
-      );
-
-      CREATE TABLE IF NOT EXISTS watchlists (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL UNIQUE,
-        coins JSON DEFAULT '[]'
-      );
-
-      CREATE TABLE IF NOT EXISTS pumps (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        coin_id TEXT NOT NULL,
-        percentage NUMERIC NOT NULL,
-        duration_minutes INTEGER NOT NULL,
-        start_time TEXT NOT NULL,
-        end_time TEXT NOT NULL,
-        completed_percentage NUMERIC DEFAULT 0,
-        is_active BOOLEAN DEFAULT TRUE,
-        initial_amount TEXT DEFAULT '0',
-        current_gain_amount TEXT DEFAULT '0'
-      );
-
-      ALTER TABLE portfolios ADD COLUMN IF NOT EXISTS pump_gain_percent NUMERIC DEFAULT 0;
-    `);
+  if (!initialized) {
+    await initSchema(db);
+    initialized = true;
   }
 
   return db;
